@@ -41,21 +41,20 @@ class Shape:
 
     def solve_constraints(self):
         n = len(self.balls)
-        current_area = self.calculate_area()
-        pressure = (self.target_area - current_area) / (self.target_area + 1)
+        if n == 0:
+            return
 
-        cx = sum(b.x for b in self.balls) / n
-        cy = sum(b.y for b in self.balls) / n
-
-        for _ in range(100):
-            # Distance constraints
+        for _ in range(20):
+            # Distance constraints (springs on the surface)
             for b1, b2, target_dist in self.links:
                 dx = b2.x - b1.x
                 dy = b2.y - b1.y
                 dist = math.hypot(dx, dy)
                 if dist == 0:
                     continue
-                difference = (target_dist - dist) / dist
+                # distance_stiffness controls how much the surface can stretch/compress
+                distance_stiffness = 0.5
+                difference = (target_dist - dist) / dist * distance_stiffness
                 correction_x = dx * difference * 0.5
                 correction_y = dy * difference * 0.5
                 b1.x -= correction_x
@@ -63,43 +62,57 @@ class Shape:
                 b2.x += correction_x
                 b2.y += correction_y
 
-            for i in range(n):
-                prev = i - 1
-                curr = i
-                next_i = (i + 1) % n
+            # Pressure constraint (PBD area gradient)
+            current_area = self.calculate_area()
+            area_error = self.target_area - current_area
+            if self.target_area > 0:
+                sum_grad_sq = 0.0
+                gradients = []
+                for i in range(n):
+                    prev = (i - 1) % n
+                    next_i = (i + 1) % n
+                    dx = self.balls[next_i].x - self.balls[prev].x
+                    dy = self.balls[next_i].y - self.balls[prev].y
+                    grad_x = dy * 0.5
+                    grad_y = -dx * 0.5
+                    grad_sq = grad_x * grad_x + grad_y * grad_y
+                    sum_grad_sq += grad_sq
+                    gradients.append((grad_x, grad_y))
 
-                dx1 = self.balls[curr].x - self.balls[prev].x
-                dy1 = self.balls[curr].y - self.balls[prev].y
-                dx2 = self.balls[next_i].x - self.balls[curr].x
-                dy2 = self.balls[next_i].y - self.balls[curr].y
+                if sum_grad_sq > 0.0001:
+                    # stiffness controls how strongly the shape tries to maintain its initial area/volume
+                    stiffness = 0.2
+                    for i in range(n):
+                        grad_x, grad_y = gradients[i]
+                        correction = area_error * stiffness / sum_grad_sq
+                        self.balls[i].x += correction * grad_x
+                        self.balls[i].y += correction * grad_y
 
-                nx = (-dy1 + -dy2) / 2
-                ny = (dx1 + dx2) / 2
-
-                length = math.hypot(nx, ny)
-                if length == 0:
-                    continue
-                nx /= length
-                ny /= length
-                to_ball_x = self.balls[i].x - cx
-                to_ball_y = self.balls[i].y - cy
-                if (nx * to_ball_x + ny * to_ball_y) < 0:
-                    nx = -nx
-                    ny = -ny
-
-                self.balls[i].x += nx * pressure * 2
-                self.balls[i].y += ny * pressure * 2
+    def get_smooth_points(self, points, iterations=3):
+        if not points:
+            return []
+        
+        for _ in range(iterations):
+            new_points = []
+            num_points = len(points)
+            for i in range(num_points):
+                p1 = points[i]
+                p2 = points[(i + 1) % num_points]
+                
+                q = (0.75 * p1[0] + 0.25 * p2[0], 0.75 * p1[1] + 0.25 * p2[1])
+                r = (0.25 * p1[0] + 0.75 * p2[0], 0.25 * p1[1] + 0.75 * p2[1])
+                
+                new_points.append(q)
+                new_points.append(r)
+            points = new_points
+        return points
 
     def draw_shape(self):
-        for b1, b2, _ in self.links:
-
-            pygame.draw.line(
-                self.screen,
-                (255, 255, 255),
-                (int(b1.x), int(b1.y)),
-                (int(b2.x), int(b2.y)),
-                2,
-            )
+        if len(self.balls) >= 3:
+            points = [(b.x, b.y) for b in self.balls]
+            smooth_points = self.get_smooth_points(points, 3)
+            pygame.draw.polygon(self.screen, (100, 150, 255), smooth_points)
+            pygame.draw.polygon(self.screen, (255, 255, 255), smooth_points, width=2)
 
     def calculate_signed_area(self):
         total = 0
@@ -111,40 +124,4 @@ class Shape:
     def calculate_area(self):
         return abs(self.calculate_signed_area())
 
-    def normalize_balls(self, error):
-        n = len(self.balls)
-        pressure = error / (self.target_area + 1)
-        cx = sum(b.x for b in self.balls) / n
-        cy = sum(b.y for b in self.balls) / n
 
-        for i in range(n):
-            prev = i - 1
-            curr = i
-            next_i = (i + 1) % n
-
-            dx1 = self.balls[curr].x - self.balls[prev].x
-            dy1 = self.balls[curr].y - self.balls[prev].y
-            dx2 = self.balls[next_i].x - self.balls[curr].x
-            dy2 = self.balls[next_i].y - self.balls[curr].y
-
-            perp1 = (-dy1, dx1)
-            perp2 = (-dy2, dx2)
-
-            nx = (perp1[0] + perp2[0]) / 2
-            ny = (perp1[1] + perp2[1]) / 2
-
-            length = math.hypot(nx, ny)
-            if length == 0:
-                continue
-            nx /= length
-            ny /= length
-
-            to_ball_x = self.balls[i].x - cx
-            to_ball_y = self.balls[i].y - cy
-            if (nx * to_ball_x + ny * to_ball_y) < 0:
-                nx = -nx
-                ny = -ny
-
-            push = pressure * 1.0
-            self.balls[i].x += nx * push
-            self.balls[i].y += ny * push
